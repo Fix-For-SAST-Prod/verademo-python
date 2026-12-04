@@ -1,15 +1,17 @@
 asgiref==3.8.1
-certifi==2022.9.14
+certifi==2026.10.18
 distlib==0.3.8
-Django==4.2.13
-filelock==3.14.0
+Django==5.2.17
+filelock==4.2.1
 platformdirs==4.2.2
-sqlparse==0.4.2
+sqlparse==0.6.0
 django-rest-framework==0.1.0  
+# Transitive pin for CVE-2026-114138, CVE-2026-114136, CVE-2026-114137 (pulled in by django-rest-framework). Remove once django-rest-framework requires djangorestframework>=3.18.2.
+djangorestframework>=3.18.2
 moment==0.12.1
-httplib2==0.17.4
-cryptography==35.0.0
-passeo==1.0.4
+httplib2==0.32.0
+cryptography==46.0.6
+passeo==1.0.5
 ecdsa==0.18.0b1
-requests==2.30.0
+requests==2.33.0
 pyotp==2.9.0
