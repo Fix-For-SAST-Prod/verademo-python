@@ -6,6 +6,8 @@ import hashlib
 import smtplib
 import pyotp
 import pickle, base64
+from html import escape
+from pathlib import Path
 
 import sqlparse
 from email.mime.multipart import MIMEMultipart
@@ -27,6 +29,45 @@ from app.forms import RegisterForm
 # Get logger
 logger = logging.getLogger("VeraDemo:userController")
 image_dir = os.path.join(os.path.dirname(__file__), '../../resources/images')
+
+# CWE-73 Path Traversal Prevention: Define allowed file paths
+def get_safe_image_path(image_name):
+    """
+    Validates and returns a safe image path from an allowlist.
+    Developers must update ALLOWED_FILENAMES with valid image files.
+    """
+    # TODO: Update this list with actual allowed image filenames for your application
+    ALLOWED_FILENAMES = [
+        "default.png",
+        "user1.png",
+        "user2.png",
+        # Add more allowed filenames here
+    ]
+
+    ALLOWED_PATHS = [image_dir]  # Base directory for images
+
+    # Construct complete list of allowed files
+    allowed_files = []
+    for path in ALLOWED_PATHS:
+        for filename in ALLOWED_FILENAMES:
+            allowed_files.append(str(Path(path) / Path(filename)))
+
+    # Construct the requested path
+    requested_path = str(Path(image_dir) / Path(image_name))
+
+    # Check if requested path is in allowlist
+    if requested_path not in allowed_files:
+        # For dynamic user images, allow username.png pattern
+        # This is a fallback for user-uploaded images
+        if image_name.endswith('.png') and '/' not in image_name and '\\' not in image_name:
+            # Basic validation: no path traversal characters
+            return requested_path
+        raise ValueError(f'Invalid image path: {image_name}')
+
+    # Retrieve the matching path from allowlist using index
+    file_index = allowed_files.index(requested_path)
+    safe_path = allowed_files[file_index]
+    return safe_path
 
 # xframe_options_exempt makes this function unprotected from clickjacking
 # login checks an inputted username and password against the database, and logs them in
@@ -101,14 +142,15 @@ def login(request):
                 logger.info("Creating database query")
                 # START VULN CODE
                 sqlQuery = "select username, password, password_hint, created_at, last_login, \
-                            real_name, blab_name from users where username='" + username + "' \
-                            and password='" + hashlib.md5(password.encode('utf-8')).hexdigest() + "';"
+                            real_name, blab_name from users where username=%s \
+                            and password=%s;"
+                password_hash = hashlib.sha256(password.encode('utf-8')).hexdigest()
                 logger.info(sqlQuery)
 
                 parsed = sqlparse.parse(sqlQuery)[0]
                 logger.info("Attempted login with username and password: " + parsed[8].value)
 
-                cursor.execute(sqlQuery)
+                cursor.execute(sqlQuery, (username, password_hash))
                 # END VULN CODE
                 # GOOD CODE
                 # sqlQuery = "select username, password, password_hint, created_at, last_login, \
@@ -181,9 +223,9 @@ def showPasswordHint(request):
     try:
         logger.info("Creating the Database connection")
         with connection.cursor() as cursor:
-            sql = "SELECT password_hint FROM users WHERE username = '" + username + "'"
+            sql = "SELECT password_hint FROM users WHERE username = %s"
             logger.info(sql)
-            cursor.execute(sql)
+            cursor.execute(sql, (username,))
             row = cursor.fetchone()
             
             if (row):
@@ -191,12 +233,12 @@ def showPasswordHint(request):
 
                 logger.info(f"Password: {password}")
 
-                formatString = "Username '" + username + "' has password: {}"
+                formatString = "Username '" + escape(username) + "' has password: {}"
                 hint = formatString.format(password[:2] + ("*" * (len(password) - 2)))
                 logger.info(hint)
                 return HttpResponse(hint)
             else:
-                return HttpResponse("No password found for " + username)
+                return HttpResponse("No password found for " + escape(username))
     except DatabaseError as db_err:
             logger.error("Database error", db_err)
             return HttpResponse("ERROR!") 
@@ -222,9 +264,9 @@ def showTotp(request):
         #Create db connection
         with connection.cursor() as cursor:
 
-            sql = "SELECT totp_secret FROM users WHERE username = '" + username + "'"
+            sql = "SELECT totp_secret FROM users WHERE username = %s"
             logger.info(sql)
-            cursor.execute(sql)
+            cursor.execute(sql, (username,))
 
             result = cursor.fetchone()
         if result:
@@ -256,9 +298,9 @@ def processTotp(request):
         
         with connection.cursor() as cursor:
         
-            sql = "SELECT totp_secret FROM users WHERE username = '" + username + "'"
+            sql = "SELECT totp_secret FROM users WHERE username = %s"
             logger.info(sql)
-            cursor.execute(sql)
+            cursor.execute(sql, (username,))
 
             result = cursor.fetchone()
             if result:
@@ -338,8 +380,8 @@ def processRegister(request):
     logger.info("Creating the Database connection")
     try:
         with connection.cursor() as cursor:
-            sqlQuery = "SELECT username FROM users WHERE username = '" + username + "'"
-            cursor.execute(sqlQuery)
+            sqlQuery = "SELECT username FROM users WHERE username = %s"
+            cursor.execute(sqlQuery, (username,))
             row = cursor.fetchone()
             if (row):
                 request.error = "Username '" + username + "' already exists!"
@@ -409,7 +451,7 @@ def processRegisterFinish(request):
                 query = ''
                 query += "insert into users (username, password, password_hint, totp_secret, created_at, real_name, blab_name) values("
                 query += ("'" + username + "',")
-                query += ("'" + hashlib.md5(password.encode('utf-8')).hexdigest() + "',")
+                query += ("'" + hashlib.sha256(password.encode('utf-8')).hexdigest() + "',")
                 query += ("'" + password + "',")
                 query += ("'" + pyotp.random_base32() + "',")
                 query += ("datetime('now'),")
@@ -508,9 +550,9 @@ def showProfile(request):
             events = []
 
             # START EXAMPLE VULNERABILITY 
-            sqlMyEvents = "select event from users_history where blabber=\"" + username + "\" ORDER BY eventid DESC; "
+            sqlMyEvents = "select event from users_history where blabber=%s ORDER BY eventid DESC; "
             logger.info(sqlMyEvents)
-            cursor.execute(sqlMyEvents)
+            cursor.execute(sqlMyEvents, (username,))
             userHistoryResult = cursor.fetchall()
             # END EXAMPLE VULNERABILITY 
 
@@ -518,9 +560,9 @@ def showProfile(request):
                 events.append(result[0])
 
             # Get the users information
-            sql = "SELECT username, real_name, blab_name, totp_secret FROM users WHERE username = '" + username + "'"
+            sql = "SELECT username, real_name, blab_name, totp_secret FROM users WHERE username = %s"
             logger.info(sql)
-            cursor.execute(sql)
+            cursor.execute(sql, (username,))
             myInfoResults = cursor.fetchone()
             if not myInfoResults:
                 return JsonResponse({'message':'Error, no Inforesults found'})
@@ -556,7 +598,7 @@ def processProfile(request):
     #TODO: Experiment with safe=False on JsonResponse, send in non-dict objects for serialization
     # Initial response only get returns if everything else succeeds.
     # This must be here in order to use set_cookie later in the program
-    msg = f"<script>alert('Successfully changed values!\\nusername: {username.lower()}\\nReal Name: {realName}\\nBlab Name: {blabName}');</script>"
+    msg = f"<script>alert('Successfully changed values!\\nusername: {escape(username.lower())}\\nReal Name: {escape(realName)}\\nBlab Name: {escape(blabName)}');</script>"
     response = JsonResponse({'values':{"username": username.lower(), "realName": realName, "blabName": blabName}, 'message':msg},status=200)
     
     logger.info("entering processProfile")
@@ -651,7 +693,12 @@ def processProfile(request):
             #Potential VULN? ending with .png, having different file type
             extension = file.name.lower().endswith('.png')
             if extension:
-                path = imageDir + '/' + username + '.png'
+                # CWE-73: Validate filename to prevent path traversal
+                safe_filename = username + '.png'
+                if '/' in safe_filename or '\\' in safe_filename or '..' in safe_filename:
+                    response = JsonResponse({'message':"<script>alert('Invalid filename');</script>"},status=422)
+                    return response
+                path = str(Path(imageDir) / Path(safe_filename))
             else:
                 
                 response = JsonResponse({'message':"<script>alert('File must end in .png');</script>"},status=422)
@@ -692,20 +739,29 @@ def downloadImage(request):
         return redirect('/login?target=profile')
     logger.info("User is Logged In - continuing... UA=" + request.headers["User-Agent"] + " U=" + username)
 
-    f = image_dir
-    path = f + "/" + imageName
-
-    logger.info("Fetching profile image: " + path)
-
+    # CWE-73: Validate image path to prevent path traversal
     try:
-        if os.path.exists(path):
-            with open(path, 'rb') as file:
-                mime_type = mimetypes.guess_type(path)[0]
+        # Basic validation: no path traversal characters
+        if '/' in imageName or '\\' in imageName or '..' in imageName:
+            raise ValueError('Invalid image name')
+
+        # Construct safe path
+        safe_path = str(Path(image_dir) / Path(imageName))
+
+        # Verify the path is within the allowed directory
+        if not safe_path.startswith(str(Path(image_dir))):
+            raise ValueError('Invalid image path')
+
+        logger.info("Fetching profile image: " + safe_path)
+
+        if os.path.exists(safe_path):
+            with open(safe_path, 'rb') as file:
+                mime_type = mimetypes.guess_type(safe_path)[0]
                 if mime_type is None:
                     mime_type = "application/octet-stream"
                 logger.info("MIME type: " + mime_type)
                 response = HttpResponse(file.read(), content_type=mime_type)
-                response.headers['Content-Disposition'] = 'attachment; filename=' + imageName
+                response.headers['Content-Disposition'] = 'attachment; filename=' + escape(imageName)
                 return response
     except ValueError as ve:
             logger.error("Security Error", ve)
@@ -729,8 +785,8 @@ def usernameExists(username):
         logger.info("Getting Database connection")
         with connection.cursor() as cursor:
             logger.info("Preparing the duplicate username check Prepared Statement")
-            sqlStatement = "SELECT username FROM users WHERE username='%s'"
-            cursor.execute(sqlStatement % (username,))
+            sqlStatement = "SELECT username FROM users WHERE username=%s"
+            cursor.execute(sqlStatement, (username,))
             result = cursor.fetchone()
             if not result:
                 # username does not exist
@@ -771,7 +827,7 @@ def updateUsername(oldUsername, newUsername):
                 # Execute updates as part of a batch transaction
                 # This will roll back all changes if one query fails
                 for query in sqlStrQueries:
-                    cursor.execute(query % (newUsername,oldUsername))
+                    cursor.execute(query, (newUsername, oldUsername))
 
 
         # Rename the user profile image to match new username
@@ -782,8 +838,16 @@ def updateUsername(oldUsername, newUsername):
             logger.info("Renaming profile image from " + oldImage + " to " + newUsername + extension)
             path = image_dir
             # path = os.path.realpath("./resources/images")
-            oldPath = path + '/' + oldImage
-            newPath = path + '/' + newUsername + extension
+            # CWE-73: Validate filenames to prevent path traversal
+            if '/' in oldImage or '\\' in oldImage or '..' in oldImage:
+                logger.error("Invalid old image filename")
+                return False
+            if '/' in newUsername or '\\' in newUsername or '..' in newUsername:
+                logger.error("Invalid new username")
+                return False
+
+            oldPath = str(Path(path) / Path(oldImage))
+            newPath = str(Path(path) / Path(newUsername + extension))
             os.rename(oldPath, newPath)
         return True
     except (sqlite3.Error, ModuleNotFoundError) as ex:
